@@ -1,0 +1,52 @@
+import { StyleSheet } from 'react-native';
+
+export const colors = {
+ background: '#F4F6FA',
+ surface: '#FFFFFF',
+ text: '#172033',
+ muted: '#718096',
+ primary: '#4263EB',
+ primaryDark: '#3451C6',
+ border: '#E3E8F0',
+ danger: '#D64545',
+ success: '#16845B',
+ input: '#F8FAFC',
+};
+
+const styles = StyleSheet.create({
+ screen: { flex: 1, backgroundColor: colors.background },
+ content: { padding: 20, paddingTop: 28, paddingBottom: 44 },
+ header: { marginBottom: 22 },
+ eyebrow: { color: colors.primary, fontSize: 12, fontWeight: '800', letterSpacing: 1.5, marginBottom: 7 },
+ title: { color: colors.text, fontSize: 30, fontWeight: '800' },
+ subtitle: { color: colors.muted, fontSize: 14, marginTop: 6, lineHeight: 20 },
+ countCard: { backgroundColor: colors.surface, borderRadius: 16, padding: 18, marginBottom: 22, borderWidth: 1, borderColor: colors.border },
+ countLabel: { color: colors.muted, fontSize: 13, fontWeight: '600' },
+ count: { color: colors.text, fontSize: 30, fontWeight: '800', marginTop: 4 },
+ sectionTitle: { color: colors.text, fontSize: 17, fontWeight: '800', marginBottom: 12, marginTop: 8 },
+ fieldLabel: { color: colors.text, fontSize: 13, fontWeight: '700', marginTop: 4, marginBottom: 7 },
+ input: { backgroundColor: colors.input, borderColor: colors.border, borderWidth: 1, borderRadius: 11, paddingHorizontal: 13, paddingVertical: 12, color: colors.text, fontSize: 15, marginBottom: 10 },
+ passwordRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+ passwordInput: { flex: 1 },
+ smallButton: { paddingHorizontal: 13, paddingVertical: 12, borderRadius: 11, backgroundColor: '#E9EDFF', marginBottom: 10 },
+ smallButtonText: { color: colors.primary, fontWeight: '700', fontSize: 13 },
+ primaryButton: { backgroundColor: colors.primary, paddingVertical: 14, borderRadius: 11, alignItems: 'center', marginTop: 2 },
+ primaryButtonText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+ searchInput: { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 13, color: colors.text, fontSize: 15, marginBottom: 14 },
+ item: { backgroundColor: colors.surface, borderRadius: 15, borderWidth: 1, borderColor: colors.border, padding: 16, marginBottom: 12 },
+ itemHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+ website: { color: colors.text, fontSize: 16, fontWeight: '800', flex: 1 },
+ username: { color: colors.muted, fontSize: 13, marginTop: 5 },
+ passwordValue: { color: colors.text, fontSize: 14, marginTop: 13, letterSpacing: 1 },
+ itemActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
+ actionButton: { paddingVertical: 8, paddingHorizontal: 12, backgroundColor: '#EEF2FF', borderRadius: 9 },
+ actionText: { color: colors.primary, fontSize: 13, fontWeight: '700' },
+ deleteText: { color: colors.danger },
+ empty: { alignItems: 'center', paddingVertical: 30, paddingHorizontal: 18 },
+ emptyTitle: { color: colors.text, fontWeight: '800', fontSize: 16 },
+ emptyText: { color: colors.muted, textAlign: 'center', lineHeight: 20, marginTop: 6 },
+ error: { color: colors.danger, fontSize: 13, marginBottom: 10 },
+ loading: { color: colors.muted, textAlign: 'center', padding: 20 },
+});
+
+export default styles;

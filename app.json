@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "newArchEnabled": true,
+ "plugins": ["react-native-quick-crypto"],
+ "extra": {
+      "eas": {
+        "projectId": "014f7215-3fab-45fc-8e41-089c91ccbd28"
+      }
+    },
+    "android": {
+      "package": "com.ahbay.passwordvault"
+    }
+  }
+}
