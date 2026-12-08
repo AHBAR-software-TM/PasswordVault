@@ -5,8 +5,9 @@ import AddPasswordForm from '../components/AddPasswordForm';
 import PasswordItem from '../components/PasswordItem';
 import SearchBar from '../components/SearchBar';
 import { filterPasswords, validatePasswordEntry } from '../utils/passwordUtils';
-import { createEncryptedVault, decryptVault, encryptVaultWithKey, KDF_ITERATIONS, MIN_KDF_ITERATIONS, MAX_KDF_ITERATIONS } from '../utils/vaultCrypto';
+import { createEncryptedVault, decryptVault, encryptVaultWithKey, DEFAULT_ARGON2_PARAMS } from '../utils/vaultCrypto';
 import { exportEncryptedBackup, pickAndDecryptBackup } from '../utils/vaultBackup';
+import { pickGooglePasswordCsv } from '../utils/googleCsvImport';
 import styles, { colors } from '../styles/styles';
 
 const ENCRYPTED_KEY = 'password_vault_encrypted_v1';
@@ -31,7 +32,6 @@ export default function VaultScreen() {
  const [confirmation, setConfirmation] = useState('');
  const [masterVisible, setMasterVisible] = useState(false);
  const [confirmationVisible, setConfirmationVisible] = useState(false);
- const [iterationInput, setIterationInput] = useState(String(KDF_ITERATIONS));
  const [kdfProgress, setKdfProgress] = useState(null);
  const [error, setError] = useState('');
  const [busy, setBusy] = useState(false);
@@ -40,7 +40,6 @@ export default function VaultScreen() {
  const backupPasswordRef = useRef('');
  const setBackupPassword = (value) => { backupPasswordRef.current = value; setBackupPasswordState(value); };
  const [backupPasswordVisible, setBackupPasswordVisible] = useState(false);
- const [backupIterations, setBackupIterations] = useState(String(KDF_ITERATIONS));
  const [backupFileName, setBackupFileName] = useState('password-vault-backup');
  const [backupProgress, setBackupProgress] = useState(null);
  const [screen, setScreen] = useState('vault');
@@ -49,7 +48,7 @@ export default function VaultScreen() {
  const saltRef = useRef(null);
  const envelopeRef = useRef(null);
  const legacyRef = useRef(null);
- const iterationsRef = useRef(KDF_ITERATIONS);
+ const paramsRef = useRef(DEFAULT_ARGON2_PARAMS);
  const phaseRef = useRef('checking');
 
  const moveTo = (next) => { phaseRef.current = next; setPhase(next); };
@@ -66,10 +65,9 @@ export default function VaultScreen() {
  const envelope = JSON.parse(encrypted);
  envelopeRef.current = envelope;
  moveTo('unlock');
- } else if (legacy) {
- const parsed = JSON.parse(legacy);
- legacyRef.current = validateVaultEntries(parsed);
- moveTo('setup');
+ } else if (legacy !== null) {
+ setError('An older plaintext vault was found. Automatic plaintext migration is disabled. Open it with the previous app version and export an encrypted backup before upgrading, or reset this device vault to start fresh.');
+ moveTo('storage-error');
  } else {
  legacyRef.current = [];
  moveTo('setup');
@@ -113,40 +111,28 @@ export default function VaultScreen() {
  const handleSetup = async () => {
  if (masterPassword.length < 12) { setError('Use a master password with at least 12 characters.'); return; }
  if (masterPassword !== confirmation) { setError('The master passwords do not match.'); return; }
- const selectedIterations = Number(iterationInput.trim());
- if (!Number.isSafeInteger(selectedIterations) || selectedIterations < MIN_KDF_ITERATIONS || selectedIterations > MAX_KDF_ITERATIONS) {
- setError(`Choose a whole-number PBKDF2 count between ${MIN_KDF_ITERATIONS.toLocaleString()} and ${MAX_KDF_ITERATIONS.toLocaleString()}.`);
- return;
- }
- setBusy(true); setError(''); setKdfProgress({ completed: 0, total: selectedIterations });
+ setBusy(true); setError(''); setKdfProgress({ indeterminate: true, stage: 'deriving' });
  let createdSerialized = null;
+ let created = null;
  try {
- const initialEntries = legacyRef.current || [];
- const envelope = await createEncryptedVault(initialEntries, masterPassword, selectedIterations, setKdfProgress);
+ const initialEntries = [];
+ created = await createEncryptedVault(initialEntries, masterPassword, setKdfProgress);
+ const envelope = created.envelope;
  const serialized = JSON.stringify(envelope);
  createdSerialized = serialized;
  await SecureStore.setItemAsync(ENCRYPTED_KEY, serialized);
  const readBack = await SecureStore.getItemAsync(ENCRYPTED_KEY);
- if (readBack !== serialized) throw new Error('Encrypted vault verification failed. Legacy data has been retained.');
- const verified = await decryptVault(JSON.parse(readBack), masterPassword, setKdfProgress);
- if (JSON.stringify(verified.entries) !== JSON.stringify(initialEntries)) throw new Error('Encrypted vault verification did not match the original entries.');
+ if (readBack !== serialized) throw new Error('Encrypted vault verification failed. No previous data was changed.');
  envelopeRef.current = envelope;
- iterationsRef.current = selectedIterations;
- setBackupIterations(String(selectedIterations));
- keyRef.current = verified.key;
- saltRef.current = verified.salt;
- try {
- await SecureStore.deleteItemAsync(LEGACY_KEY);
- const remainingLegacy = await SecureStore.getItemAsync(LEGACY_KEY);
- if (remainingLegacy !== null) {
- Alert.alert('Vault encrypted', 'Your encrypted vault is ready, but the old plaintext copy remains in device storage. Remove that old copy after confirming the encrypted vault is backed up.');
- }
- } catch (cleanupError) {
- Alert.alert('Vault encrypted', 'Your encrypted vault is ready, but the old plaintext copy could not be verified as deleted. Remove that old copy from device storage after confirming the encrypted vault is backed up.');
- }
- setEntries(verified.entries);
+ paramsRef.current = created.params;
+ keyRef.current = created.key;
+ saltRef.current = created.salt;
+ created = null;
+ setEntries([]);
  setMasterPassword(''); setConfirmation(''); setKdfProgress(null); moveTo('unlocked');
  } catch (saveError) {
+ if (created?.key) created.key.fill(0);
+ if (created?.salt) created.salt.fill(0);
  let rollbackUnverified = false;
  if (createdSerialized !== null) {
  try {
@@ -171,26 +157,29 @@ export default function VaultScreen() {
 
  const handleUnlock = async () => {
  if (!masterPassword) { setError('Enter your master password.'); return; }
- const storedIterations = envelopeRef.current?.iterations;
  setBusy(true); setError('');
- setKdfProgress({ completed: 0, total: Number.isSafeInteger(storedIterations) ? storedIterations : KDF_ITERATIONS });
+ setKdfProgress({ indeterminate: true, stage: 'deriving' });
  try {
  const result = await decryptVault(envelopeRef.current, masterPassword, setKdfProgress);
  const validatedEntries = validateVaultEntries(result.entries);
  keyRef.current = result.key;
  saltRef.current = result.salt;
- iterationsRef.current = envelopeRef.current.iterations;
- setBackupIterations(String(envelopeRef.current.iterations));
+ paramsRef.current = result.params;
  setEntries(validatedEntries);
  setMasterPassword(''); setKdfProgress(null); moveTo('unlocked');
- } catch (unlockError) { setKdfProgress(null); setError('Could not unlock the vault. Check the master password or verify that the stored vault is intact.'); }
+ } catch (unlockError) {
+ setKdfProgress(null);
+ setError(unlockError.message?.startsWith('Unsupported vault format')
+ ? 'Unsupported vault format. This app now requires Argon2id vaults. Use the previous app version to export an encrypted backup before upgrading.'
+ : 'Could not unlock the vault. Check the master password or verify that the stored vault is intact.');
+ }
  finally { setBusy(false); }
  };
 
  const persist = async (nextEntries) => {
  if (!keyRef.current || !saltRef.current) { setError('The vault is locked. Unlock it before making changes.'); return false; }
  try {
- const envelope = await encryptVaultWithKey(nextEntries, keyRef.current, saltRef.current, iterationsRef.current);
+ const envelope = await encryptVaultWithKey(nextEntries, keyRef.current, saltRef.current, paramsRef.current);
  const serialized = JSON.stringify(envelope);
  await SecureStore.setItemAsync(ENCRYPTED_KEY, serialized);
  const readBack = await SecureStore.getItemAsync(ENCRYPTED_KEY);
@@ -217,11 +206,9 @@ export default function VaultScreen() {
  const handleExportBackup = async () => {
  if (!keyRef.current || phaseRef.current !== 'unlocked') return;
  if (!backupFileName.trim()) { setError('Enter a file name for the backup.'); return; }
- setBusy(true); setError(''); setBackupProgress({ label: 'Verifying master password…', completed: 0, total: iterationsRef.current });
+ setBusy(true); setError(''); setBackupProgress({ label: 'Verifying master password…', indeterminate: true });
  try {
- await decryptVault(envelopeRef.current, backupPasswordRef.current, (progress) => setBackupProgress({ label: 'Verifying master password…', ...progress }));
- updateBackupStage('Encrypting backup…');
- const uri = await exportEncryptedBackup(entries, backupPasswordRef.current, iterationsRef.current, backupFileName, (progress) => setBackupProgress({ label: 'Encrypting backup…', ...progress }), updateBackupStage, setPickerInProgress);
+ const uri = await exportEncryptedBackup(entries, backupPasswordRef.current, envelopeRef.current, backupFileName, (progress) => setBackupProgress({ label: 'Verifying master password…', ...progress }), updateBackupStage, setPickerInProgress);
  if (!uri) { setBackupProgress(null); return; }
  setBackupPassword('');
  setBackupProgress({ label: 'Backup saved successfully.', finished: true });
@@ -233,15 +220,10 @@ export default function VaultScreen() {
  };
 
  const handleImportBackup = async () => {
- const sourceIterations = Number(backupIterations.trim());
- if (!Number.isSafeInteger(sourceIterations) || sourceIterations < MIN_KDF_ITERATIONS || sourceIterations > MAX_KDF_ITERATIONS) {
- setError(`Enter a source PBKDF2 count between ${MIN_KDF_ITERATIONS.toLocaleString()} and ${MAX_KDF_ITERATIONS.toLocaleString()}.`);
- return;
- }
  if (!backupPassword) { setError('Enter the source backup master password.'); return; }
- setBusy(true); setError(''); setBackupProgress({ label: 'Preparing backup import…', completed: 0, total: sourceIterations });
+ setBusy(true); setError(''); setBackupProgress({ label: 'Preparing backup import…', indeterminate: true });
  try {
- const imported = await pickAndDecryptBackup(backupPassword, sourceIterations, (progress) => setBackupProgress({ label: 'Decrypting and validating backup…', ...progress }), updateBackupStage, setPickerInProgress);
+ const imported = await pickAndDecryptBackup(backupPassword, (progress) => setBackupProgress({ label: 'Decrypting and validating backup…', ...progress }), updateBackupStage, setPickerInProgress);
  if (!imported) { setBackupProgress(null); return; }
  setBackupProgress({ label: 'Backup validated. Waiting for merge confirmation…', completed: 1, total: 1 });
  const confirmed = await new Promise((resolve) => Alert.alert(
@@ -271,6 +253,43 @@ export default function VaultScreen() {
  } finally { setBackupPassword(''); setBusy(false); }
  };
 
+ const handleImportGoogleCsv = async () => {
+ if (!keyRef.current || phaseRef.current !== 'unlocked') return;
+ setBusy(true); setError(''); setBackupProgress({ label: 'Preparing Google CSV import…', indeterminate: true });
+ try {
+ const imported = await pickGooglePasswordCsv(updateBackupStage, setPickerInProgress);
+ if (!imported) { setBackupProgress(null); return; }
+ setBackupProgress({ label: 'CSV validated. Waiting for merge confirmation…', completed: 1, total: 1 });
+ const confirmed = await new Promise((resolve) => Alert.alert(
+ 'Import Google passwords?',
+ 'Import ' + imported.length + ' entries from this CSV? All existing vault entries will be kept.',
+ [{ text: 'Cancel', style: 'cancel', onPress: () => resolve(false) }, { text: 'Import entries', onPress: () => resolve(true) }],
+ { cancelable: true, onDismiss: () => resolve(false) }
+ ));
+ if (!confirmed) { setBackupProgress(null); return; }
+ setBackupProgress({ label: 'Merging imported entries…', indeterminate: true });
+ const usedIds = new Set(entries.map((entry) => entry.id));
+ const merged = imported.map((entry, index) => {
+ let id;
+ do { id = 'google-csv-' + Date.now() + '-' + index + '-' + Math.random().toString(36).slice(2); } while (usedIds.has(id));
+ usedIds.add(id);
+ return { ...entry, id };
+ });
+ const saved = await persist([...merged, ...entries]);
+ if (saved) {
+ setBackupProgress({ label: 'Google CSV import complete.', finished: true });
+ Alert.alert('Import complete', imported.length + ' Google password entries were imported. Your existing entries were preserved.');
+ } else {
+ setBackupProgress(null);
+ }
+ } catch (importError) {
+ setBackupProgress(null);
+ setError(importError.message || 'The Google password CSV could not be imported. Existing vault data was not intentionally changed.');
+ } finally {
+ setBusy(false);
+ }
+ };
+
  const handleResetVault = () => {
  Alert.alert('Reset this vault?', 'This permanently deletes the encrypted vault and any remaining legacy vault data from this device. Export an encrypted backup first if you may need these entries. This cannot be undone.', [
  { text: 'Cancel', style: 'cancel' },
@@ -287,9 +306,9 @@ export default function VaultScreen() {
  if (keyRef.current && typeof keyRef.current.fill === 'function') keyRef.current.fill(0);
  if (saltRef.current && typeof saltRef.current.fill === 'function') saltRef.current.fill(0);
  keyRef.current = null; saltRef.current = null; envelopeRef.current = null; legacyRef.current = [];
- iterationsRef.current = KDF_ITERATIONS;
+ paramsRef.current = DEFAULT_ARGON2_PARAMS;
  setEntries([]); setQuery(''); setEditingEntry(null); setMasterPassword(''); setConfirmation('');
- setBackupPassword(''); setBackupPasswordVisible(false); setBackupIterations(String(KDF_ITERATIONS));
+ setBackupPassword(''); setBackupPasswordVisible(false);
  setBackupProgress(null); setScreen('vault'); setBackupFileName('password-vault-backup');
  setMasterVisible(false); setConfirmationVisible(false); setKdfProgress(null); setError('');
  moveTo('setup');
@@ -314,30 +333,24 @@ export default function VaultScreen() {
  <Text style={styles.title}>Password Vault</Text>
  <Text style={styles.subtitle}>{phase === 'storage-error' ? 'Secure storage is unavailable.' : setup ? 'Create a master password to encrypt and protect your saved logins.' : 'Unlock your encrypted vault to continue.'}</Text>
  </View>
- {phase === 'storage-error' ? <Text style={styles.error}>{error}</Text> : <>
+ {phase === 'storage-error' ? <><Text style={styles.error}>{error}</Text><Text style={styles.emptyText}>If you understand that reset permanently deletes any vault data stored on this device, you can reset it and create a new vault.</Text><TouchableOpacity style={[styles.smallButton, { alignSelf: 'flex-start', marginTop: 10 }]} onPress={handleResetVault} disabled={busy} accessibilityRole="button"><Text style={[styles.smallButtonText, { color: colors.danger || '#B42318' }]}>Reset and delete this vault</Text></TouchableOpacity></> : <>
  <Text style={styles.sectionTitle}>{setup ? 'Create master password' : 'Master password'}</Text>
- <View style={styles.passwordRow}>
- <TextInput style={[styles.input, styles.passwordInput]} value={masterPassword} onChangeText={setMasterPassword} placeholder="Master password (12+ characters)" placeholderTextColor={colors.muted} secureTextEntry={!masterVisible} autoCapitalize="none" autoCorrect={false} editable={!busy} />
- <TouchableOpacity style={styles.smallButton} onPress={() => setMasterVisible((visible) => !visible)} disabled={busy} accessibilityRole="button" accessibilityLabel={masterVisible ? 'Hide master password' : 'Show master password'} accessibilityState={{ selected: masterVisible }}><Text style={styles.smallButtonText}>{masterVisible ? '◉̸' : '◉'}</Text></TouchableOpacity>
+ <View style={styles.passwordFieldContainer}>
+ <TextInput style={[styles.input, styles.passwordFieldInput]} value={masterPassword} onChangeText={setMasterPassword} placeholder="Master password (12+ characters)" placeholderTextColor={colors.muted} secureTextEntry={!masterVisible} autoCapitalize="none" autoCorrect={false} editable={!busy} />
+ <TouchableOpacity style={styles.passwordVisibilityButton} onPress={() => setMasterVisible((visible) => !visible)} disabled={busy} accessibilityRole="button" accessibilityLabel={masterVisible ? 'Hide master password' : 'Show master password'} accessibilityState={{ selected: masterVisible }}><Text style={styles.passwordVisibilityIcon}>{masterVisible ? '◉' : '◎'}</Text></TouchableOpacity>
  </View>
  {setup && <>
- <View style={styles.passwordRow}>
- <TextInput style={[styles.input, styles.passwordInput]} value={confirmation} onChangeText={setConfirmation} placeholder="Confirm master password" placeholderTextColor={colors.muted} secureTextEntry={!confirmationVisible} autoCapitalize="none" autoCorrect={false} editable={!busy} />
- <TouchableOpacity style={styles.smallButton} onPress={() => setConfirmationVisible((visible) => !visible)} disabled={busy} accessibilityRole="button" accessibilityLabel={confirmationVisible ? 'Hide confirmation password' : 'Show confirmation password'} accessibilityState={{ selected: confirmationVisible }}><Text style={styles.smallButtonText}>{confirmationVisible ? '◉̸' : '◉'}</Text></TouchableOpacity>
+ <View style={styles.passwordFieldContainer}>
+ <TextInput style={[styles.input, styles.passwordFieldInput]} value={confirmation} onChangeText={setConfirmation} placeholder="Confirm master password" placeholderTextColor={colors.muted} secureTextEntry={!confirmationVisible} autoCapitalize="none" autoCorrect={false} editable={!busy} />
+ <TouchableOpacity style={styles.passwordVisibilityButton} onPress={() => setConfirmationVisible((visible) => !visible)} disabled={busy} accessibilityRole="button" accessibilityLabel={confirmationVisible ? 'Hide confirmation password' : 'Show confirmation password'} accessibilityState={{ selected: confirmationVisible }}><Text style={styles.passwordVisibilityIcon}>{confirmationVisible ? '◉' : '◎'}</Text></TouchableOpacity>
  </View>
- <Text style={styles.fieldLabel}>PBKDF2 iterations</Text>
- <TextInput style={styles.input} value={iterationInput} onChangeText={setIterationInput} placeholder={String(KDF_ITERATIONS)} placeholderTextColor={colors.muted} keyboardType="number-pad" autoCapitalize="none" autoCorrect={false} editable={!busy} />
- <Text style={styles.emptyText}>Default: {KDF_ITERATIONS.toLocaleString()}. Allowed range: {MIN_KDF_ITERATIONS.toLocaleString()}–{MAX_KDF_ITERATIONS.toLocaleString()}. Higher values increase the time needed to unlock your vault.</Text>
+ <Text style={styles.fieldLabel}>Key derivation</Text>
+ <Text style={styles.emptyText}>Argon2id · 64 MiB memory · 3 passes · 1 lane. These secure defaults are stored with the encrypted vault.</Text>
  </>}
  {!!error && <Text style={styles.error}>{error}</Text>}
  {busy && kdfProgress && <View style={{ marginBottom: 14 }}>
  <Text style={styles.fieldLabel}>Deriving encryption key</Text>
- {kdfProgress.indeterminate ? <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}><ActivityIndicator color={colors.primary} /><Text style={[styles.emptyText, { marginLeft: 10 }]}>Secure native key derivation in progress…</Text></View> : <>
- <View style={{ height: 9, backgroundColor: colors.border, borderRadius: 8, overflow: 'hidden', marginTop: 8 }}>
- <View style={{ height: 9, width: `${Math.min(100, ((kdfProgress.completed || 0) / Math.max(1, kdfProgress.total || 1)) * 100)}%`, backgroundColor: colors.primary, borderRadius: 8 }} />
- </View>
- <Text style={styles.emptyText}>{(kdfProgress.completed || 0).toLocaleString()} / {(kdfProgress.total || 0).toLocaleString()} PBKDF2 iterations</Text>
- </>}
+ <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}><ActivityIndicator color={colors.primary} /><Text style={[styles.emptyText, { marginLeft: 10 }]}>Secure native Argon2id key derivation in progress…</Text></View>
  </View>}
  <TouchableOpacity style={styles.primaryButton} onPress={setup ? handleSetup : handleUnlock} disabled={busy} accessibilityRole="button"><Text style={styles.primaryButtonText}>{busy ? 'Please wait...' : setup ? 'Encrypt and create vault' : 'Unlock vault'}</Text></TouchableOpacity>
  <Text style={styles.emptyText}>Your master password is never saved. If you forget it, this app cannot recover your encrypted entries.</Text>
@@ -372,7 +385,7 @@ export default function VaultScreen() {
  {filteredEntries.length ? filteredEntries.map((entry) => <PasswordItem key={entry.id} entry={entry} onDelete={handleDelete} onEdit={() => setEditingEntry(entry)} />) : <View style={styles.empty}><Text style={styles.emptyTitle}>{query ? 'No matches found' : 'Your vault is empty'}</Text><Text style={styles.emptyText}>{query ? 'Try another website or username.' : 'Add your first login above to get started.'}</Text></View>}
  </> : <>
  <Text style={styles.sectionTitle}>Encrypted backup & restore</Text>
- <Text style={styles.emptyText}>Export creates an encrypted JSON backup in a folder you choose. Use this vault's current master password to export. To import, enter the source backup's password and its exact PBKDF2 iteration count. Existing entries are preserved when importing.</Text>
+ <Text style={styles.emptyText}>Export creates an encrypted JSON backup in a folder you choose. Use this vault's current master password to export. To import, enter the source backup's master password; its Argon2id parameters are stored in the backup and detected automatically. Existing entries are preserved when importing.</Text>
  <Text style={styles.fieldLabel}>Backup master password</Text>
  <View style={styles.passwordRow}>
  <TextInput style={[styles.input, styles.passwordInput]} value={backupPassword} onChangeText={setBackupPassword} placeholder="Master password" placeholderTextColor={colors.muted} secureTextEntry={!backupPasswordVisible} autoCapitalize="none" autoCorrect={false} editable={!busy} />
@@ -381,17 +394,13 @@ export default function VaultScreen() {
  <Text style={styles.fieldLabel}>Export file name</Text>
  <TextInput style={styles.input} value={backupFileName} onChangeText={setBackupFileName} placeholder="password-vault-backup" placeholderTextColor={colors.muted} autoCapitalize="none" autoCorrect={false} editable={!busy} />
  <TouchableOpacity style={styles.primaryButton} onPress={handleExportBackup} disabled={busy || !backupPassword || !backupFileName.trim()} accessibilityRole="button"><Text style={styles.primaryButtonText}>{busy ? 'Please wait...' : 'Choose folder and export'}</Text></TouchableOpacity>
- <Text style={styles.fieldLabel}>Source backup PBKDF2 iterations</Text>
- <TextInput style={styles.input} value={backupIterations} onChangeText={setBackupIterations} placeholder={String(KDF_ITERATIONS)} placeholderTextColor={colors.muted} keyboardType="number-pad" editable={!busy} />
  <TouchableOpacity style={styles.primaryButton} onPress={handleImportBackup} disabled={busy || !backupPassword} accessibilityRole="button"><Text style={styles.primaryButtonText}>{busy ? 'Please wait...' : 'Choose backup file and import'}</Text></TouchableOpacity>
- {!!backupProgress && <View style={{ marginTop: 16, marginBottom: 12 }} accessibilityRole="progressbar" accessibilityValue={backupProgress.indeterminate ? undefined : { min: 0, max: backupProgress.total, now: backupProgress.completed }}>
+ <Text style={styles.sectionTitle}>Import from Google Password Manager</Text>
+ <Text style={styles.emptyText}>Select a Google Password Manager CSV with the columns name, url, username, password, and notes. Entries are validated and merged into this vault; existing entries are preserved.</Text>
+ <TouchableOpacity style={styles.primaryButton} onPress={handleImportGoogleCsv} disabled={busy} accessibilityRole="button"><Text style={styles.primaryButtonText}>{busy ? 'Please wait...' : 'Choose Google CSV and import'}</Text></TouchableOpacity>
+ {!!backupProgress && <View style={{ marginTop: 16, marginBottom: 12 }}>
  <Text style={styles.fieldLabel}>{backupProgress.label}</Text>
- {backupProgress.indeterminate ? <ActivityIndicator color={colors.primary} style={{ alignSelf: 'flex-start', marginTop: 8 }} /> : backupProgress.finished ? <Text style={styles.emptyText}>Completed</Text> : <>
- <View style={{ height: 9, backgroundColor: colors.border, borderRadius: 8, overflow: 'hidden', marginTop: 8 }}>
- <View style={{ height: 9, width: `${Math.min(100, ((backupProgress.completed || 0) / Math.max(1, backupProgress.total || 1)) * 100)}%`, backgroundColor: colors.primary, borderRadius: 8 }} />
- </View>
- <Text style={styles.emptyText}>{Math.floor(((backupProgress.completed || 0) / Math.max(1, backupProgress.total || 1)) * 100)}% · {(backupProgress.completed || 0).toLocaleString()} / {(backupProgress.total || 0).toLocaleString()} iterations</Text>
- </>}
+ {backupProgress.finished ? <Text style={styles.emptyText}>Completed</Text> : <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}><ActivityIndicator color={colors.primary} /><Text style={[styles.emptyText, { marginLeft: 10 }]}>Secure native Argon2id operation in progress…</Text></View>}
  </View>}
  {!!error && <Text style={styles.error}>{error}</Text>}
  <Text style={styles.sectionTitle}>Danger zone</Text>

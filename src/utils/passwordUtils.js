@@ -46,7 +46,7 @@ export function validatePasswordEntry(entry) {
  return Boolean(
  entry &&
  typeof entry.website === 'string' && entry.website.trim() &&
- typeof entry.username === 'string' && entry.username.trim() &&
+//  typeof entry.username === 'string' && entry.username.trim() &&
  typeof entry.password === 'string' && entry.password.length
  );
 }

@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "main": "node_modules/expo/AppEntry.js",
+  "overrides": {
+    "react-native": "$react-native"
+  },
   "scripts": {
     "start": "expo start",
     "android": "expo start --android",
@@ -12,16 +15,18 @@
   "dependencies": {
     "expo": "~54.0.0",
     "expo-crypto": "~15.0.9",
- "expo-document-picker": "~14.0.8",
- "expo-file-system": "~19.0.24",
- "expo-sharing": "~14.0.8",
+    "expo-document-picker": "~14.0.8",
+    "expo-file-system": "~19.0.24",
     "expo-secure-store": "~15.0.7",
+    "expo-sharing": "~14.0.8",
     "expo-status-bar": "~3.0.9",
+    "ls": "^1.0.0",
     "node-forge": "^1.4.3",
- "react-native-quick-crypto": "^1.1.10",
+    "npm": "^12.2.3",
     "react": "19.1.0",
     "react-dom": "19.1.0",
-    "react-native": "0.81.5",
+    "react-native": "^0.81.5",
+    "react-native-quick-crypto": "^1.1.10",
     "react-native-web": "^0.21.0"
   },
   "devDependencies": {

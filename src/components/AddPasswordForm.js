@@ -48,10 +48,16 @@ export default function AddPasswordForm({ onAdd, initialEntry, onCancel }) {
  <View>
  <TextInput style={styles.input} value={website} onChangeText={setWebsite} placeholder="Website (e.g. example.com)" placeholderTextColor="#8993A4" autoCapitalize="none" autoCorrect={false} />
  <TextInput style={styles.input} value={username} onChangeText={setUsername} placeholder="Username or email" placeholderTextColor="#8993A4" autoCapitalize="none" autoCorrect={false} />
- <View style={styles.passwordRow}>
- <TextInput style={[styles.input, styles.passwordInput]} value={password} onChangeText={setPassword} placeholder="Password" placeholderTextColor="#8993A4" secureTextEntry={!passwordVisible} autoCapitalize="none" autoCorrect={false} />
- <TouchableOpacity style={styles.smallButton} onPress={() => setPasswordVisible((visible) => !visible)} accessibilityRole="button" accessibilityLabel={passwordVisible ? 'Hide password' : 'Show password'} accessibilityState={{ selected: passwordVisible }}><Text style={styles.smallButtonText}>{passwordVisible ? 'Hide' : 'Show'}</Text></TouchableOpacity>
- <TouchableOpacity style={styles.smallButton} onPress={handleGenerate} disabled={generating || saving} accessibilityRole="button"><Text style={styles.smallButtonText}>{generating ? '...' : 'Generate'}</Text></TouchableOpacity>
+ <View style={styles.passwordFieldContainer}>
+ <TextInput style={[styles.input, styles.passwordFieldInput]} value={password} onChangeText={setPassword} placeholder="Password" placeholderTextColor="#8993A4" secureTextEntry={!passwordVisible} autoCapitalize="none" autoCorrect={false} />
+ <TouchableOpacity style={styles.passwordVisibilityButton} onPress={() => setPasswordVisible((visible) => !visible)} accessibilityRole="button" accessibilityLabel={passwordVisible ? 'Hide password' : 'Show password'} accessibilityState={{ selected: passwordVisible }} hitSlop={6}>
+ <Text style={styles.passwordVisibilityIcon}>{passwordVisible ? '◉' : '◎'}</Text>
+ </TouchableOpacity>
+ </View>
+ <View style={styles.passwordGenerateRow}>
+ <TouchableOpacity style={styles.generateButton} onPress={handleGenerate} disabled={generating || saving} accessibilityRole="button" accessibilityLabel="Generate a secure password" accessibilityState={{ disabled: generating || saving }}>
+ <Text style={styles.smallButtonText}>{generating ? 'Generating…' : 'Generate password'}</Text>
+ </TouchableOpacity>
  </View>
  {!!error && <Text style={styles.error}>{error}</Text>}
  <TouchableOpacity style={styles.primaryButton} onPress={handleSubmit} disabled={saving || generating} accessibilityRole="button"><Text style={styles.primaryButtonText}>{saving ? 'Saving...' : initialEntry ? 'Update password' : 'Save password'}</Text></TouchableOpacity>

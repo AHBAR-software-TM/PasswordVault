@@ -1,18 +1,25 @@
 import { Directory, File } from 'expo-file-system';
-import { createEncryptedVault, decryptVault, MIN_KDF_ITERATIONS, MAX_KDF_ITERATIONS } from './vaultCrypto';
+import { encryptVaultWithKey, decryptVault } from './vaultCrypto';
 import { validatePasswordEntry } from './passwordUtils';
 
 const BACKUP_FORMAT = 'password-vault-encrypted-backup';
-const BACKUP_VERSION = 1;
+const BACKUP_VERSION = 2;
 
-export async function exportEncryptedBackup(entries, masterPassword, iterations, fileName, onProgress, onStage, onPickerState) {
- const envelope = await createEncryptedVault(entries, masterPassword, iterations, onProgress);
+export async function exportEncryptedBackup(entries, masterPassword, currentEnvelope, fileName, onProgress, onStage, onPickerState) {
+ const verified = await decryptVault(currentEnvelope, masterPassword, onProgress);
+ let backupEnvelope;
+ try {
+ onStage?.('Encrypting backup…');
+ backupEnvelope = await encryptVaultWithKey(entries, verified.key, verified.salt, verified.params);
+ } finally {
+ verified.key.fill(0);
+ verified.salt.fill(0);
+ }
  const backup = {
  format: BACKUP_FORMAT,
  version: BACKUP_VERSION,
  exportedAt: new Date().toISOString(),
- sourceIterations: iterations,
- vault: envelope,
+ vault: backupEnvelope,
  };
  onStage?.('Choose the folder where the backup will be saved.');
  let directory;
@@ -33,10 +40,7 @@ export async function exportEncryptedBackup(entries, masterPassword, iterations,
  return file.uri;
 }
 
-export async function pickAndDecryptBackup(sourcePassword, sourceIterations, onProgress, onStage, onPickerState) {
- if (!Number.isSafeInteger(sourceIterations) || sourceIterations < MIN_KDF_ITERATIONS || sourceIterations > MAX_KDF_ITERATIONS) {
- throw new Error(`Enter a source PBKDF2 count between ${MIN_KDF_ITERATIONS.toLocaleString()} and ${MAX_KDF_ITERATIONS.toLocaleString()}.`);
- }
+export async function pickAndDecryptBackup(sourcePassword, onProgress, onStage, onPickerState) {
  onStage?.('Choose an encrypted backup file.');
  let file;
  onPickerState?.(true);
@@ -49,9 +53,9 @@ export async function pickAndDecryptBackup(sourcePassword, sourceIterations, onP
  onStage?.('Reading backup file…');
  const raw = await file.text();
  let backup;
- try { backup = JSON.parse(raw); } catch (parseError) { throw new Error('The selected file is not valid backup JSON.'); }
- if (!backup || backup.format !== BACKUP_FORMAT || backup.version !== BACKUP_VERSION || !backup.vault || backup.sourceIterations !== sourceIterations || backup.vault.iterations !== sourceIterations) {
- throw new Error('The backup format or source PBKDF2 iteration count is invalid. Check the count used when the backup was exported.');
+ try { backup = JSON.parse(raw); } catch (parseError) { throw new Error('Unsupported backup format.'); }
+ if (!backup || backup.format !== BACKUP_FORMAT || backup.version !== BACKUP_VERSION || !backup.vault) {
+ throw new Error('Unsupported backup format.');
  }
  if (typeof sourcePassword !== 'string' || !sourcePassword) throw new Error('Enter the source vault master password.');
  onStage?.('Decrypting and validating backup…');

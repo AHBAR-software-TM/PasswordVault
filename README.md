@@ -1,10 +1,10 @@
 # PasswordVault
 
-A local-only password manager built with React Native, Expo SDK 54, and JavaScript. A master password protects the locally stored vault using native PBKDF2-HMAC-SHA-256 and AES-256-GCM through `react-native-quick-crypto`. Master passwords are normalized with Unicode NFKC and encoded as UTF-8 before key derivation. No cloud sync, account, or navigation system is included.
+A local-only password manager built with React Native, Expo SDK 54, and JavaScript. A master password protects saved website credentials in an encrypted vault stored on the device. The current implementation uses native Argon2id key derivation and AES-256-GCM encryption through `react-native-quick-crypto`. Master-password text is normalized with Unicode NFKC before UTF-8 encoding. The app has no account system, backend, or cloud synchronization.
 
-**Important upgrade warning:** This release uses encrypted envelope version 2 and cannot decrypt previous version 1 vaults or backups. Before upgrading, open the old app and export a backup, then verify that the backup exists and that you know its password. Do not rely on the new app to migrate an old encrypted vault.
+**Important upgrade warning:** The current encrypted vault format is version 3 and uses Argon2id. It is incompatible with the earlier PBKDF2-based version 2 and the preceding version 1 format. The app also does not automatically migrate legacy plaintext entries. After updating to v3, you will have to re-enter your paswords to app, so you have to back them up somewhere before updating. 
 
-## Requirements
+## Requirements for Building
 
 - Node.js compatible with the installed Expo SDK 54 toolchain
 - npm
@@ -13,87 +13,90 @@ A local-only password manager built with React Native, Expo SDK 54, and JavaScri
 
 ## Install and run
 
-From this directory:
+From this directory, install dependencies:
 
 ```bash
 npm install
-npx expo start
 ```
 
-Install the dependencies, generate the native projects, and run a native development build:
+Generate the native projects and run an Android development build:
 
 ```bash
-npm install
 npx expo prebuild
 npx expo run:android
 ```
 
-For iOS, use `npx expo run:ios` on macOS with the required Xcode toolchain. Alternatively, use the EAS `development` build profile for the target platform, install that development build on the device, and start the Metro server with `npx expo start --dev-client`.
+For iOS, use `npx expo run:ios` on macOS with the required Xcode toolchain. Alternatively, use the EAS `development` build profile for the target platform, install that development build on the device, and start Metro with:
 
-The Quick Crypto module is native and cannot run in Expo Go or a web browser. SecureStore and the vault are intended for native Android and iOS only.
+```bash
+npx expo start --dev-client
+```
+
+The Quick Crypto module is native and cannot be verified in Expo Go or a web browser. SecureStore and vault persistence are intended for native Android and iOS only. A Metro-only start does not verify the native crypto integration.
 
 ## Features
 
 - Create a master password (minimum 12 characters) and unlock the vault
-- Encrypt vault data using AES-256-GCM with PBKDF2-SHA256 (310,000 iterations)
-- Generate a random 16-byte salt during vault setup and a fresh 12-byte nonce for every encrypted write
-- Authenticate encrypted data with a 128-bit GCM tag
-- Store only the encrypted vault envelope in Expo SecureStore after setup
-- Migrate valid legacy plaintext entries after verifying the encrypted copy; warn if deletion of the old copy cannot be confirmed
-- Reject malformed legacy or decrypted records instead of silently dropping them
-- Lock manually or when the app leaves the active foreground state; keep the vault unlocked while the native file picker is active
+- Derive a 256-bit encryption key using native Argon2id; the default parameters are 65,536 KiB memory, 3 passes, and parallelism 1
+- Encrypt vault records using native AES-256-GCM with a 12-byte nonce and 128-bit authentication tag
+- Store the encrypted vault envelope in Expo SecureStore and verify writes by reading the serialized value back
+- Detect legacy plaintext storage and block normal setup/unlock rather than automatically migrating it
+- Lock manually or when the app leaves the active foreground state; suppress background auto-lock while a native file picker is active
 - Add and edit website, username, and password entries
-- Reveal or hide a saved password, including in the add/edit form
+- Reveal or hide saved passwords, including in the add/edit form
 - Delete entries after confirmation
-- Search entries by website or username
-- Display the number of saved entries
-- Generate 12–64 character passwords using uppercase letters, lowercase letters, digits, and symbols
-- Export a portable JSON backup encrypted with a separately derived key using the vault's PBKDF2 iteration count and AES-256-GCM; enter a file name and choose a destination folder through Expo FileSystem's native directory picker
-- Import an encrypted JSON backup through Expo FileSystem's native file picker after supplying its source master password and exact PBKDF2 iteration count; validate all records before offering an explicit merge
-- Manage backup and restore from a dedicated Backup & Restore screen, separate from the password list
-- Display encryption, decryption, and save progress during backup operations
-- Preserve existing entries during backup import and assign new IDs when imported IDs collide
-- Reset an unlocked vault after destructive confirmation, deleting both encrypted and legacy storage and verifying deletion
+- Search entries by website or username and display the saved-entry count
+- Generate 12–64 character passwords using cryptographically secure random bytes, rejection sampling, and a shuffle step; generated passwords contain at least one uppercase letter, lowercase letter, digit, and symbol
+- Export an encrypted JSON backup after verifying the current vault password
+- Import an encrypted JSON backup using its embedded Argon2id parameters, validate all records, and request explicit confirmation before merging
+- Preserve existing entries during import and assign new IDs when imported IDs collide
+- Reset after destructive confirmation, deleting encrypted and legacy storage and verifying deletion
 
 ## Encrypted backups and reset
 
-- Export creates a separate encrypted backup file; it does not expose plaintext entries. The device's current master password is checked before export.
-- Import requires the source backup's master password and the exact PBKDF2 iteration count recorded at export. The count must be between 100,000 and 2,000,000. A different source password or iteration count will not decrypt the backup.
-- The app validates the backup format, decrypts it, and validates every entry before asking permission to merge. Existing entries are retained; conflicting IDs are regenerated. Import cancellation or validation failure does not intentionally modify the current vault.
-- Store the backup file and its password securely and separately. Losing the backup password makes that backup unrecoverable. The app writes the encrypted JSON file directly into the folder selected through the native folder picker; it does not upload backups to a cloud service.
-- Reset is available only while unlocked and requires destructive confirmation. It removes the encrypted vault and legacy storage, then verifies both are absent before returning to initial setup.
+- The backup JSON format identifier is `password-vault-encrypted-backup`; the current wrapper version is 2.
+- Export verifies the supplied current master password by decrypting the current vault, then creates a backup containing an encrypted version 3 vault envelope. The backup file does not contain plaintext credential entries.
+- The backup uses the unlocked vault's derived key, salt, and Argon2id parameters, with a fresh AES-GCM nonce. It does not derive a separate backup key or generate a separate backup salt.
+- Choose a destination directory and filename through Expo FileSystem's native directory picker. The file is written into the selected directory; it is not uploaded to a cloud service.
+- Import uses Expo FileSystem's native file picker. The source master password is required, while the Argon2id parameters are read from the encrypted envelope; no separate iteration count is requested.
+- The importer validates the backup wrapper, decrypts the envelope, and validates every entry before asking permission to merge. Existing entries are retained and colliding IDs are regenerated.
+- Store the backup file and its password securely and separately. Losing the master password or backup password makes the corresponding encrypted data unrecoverable; there is no password recovery.
+- Reset requires destructive confirmation. It deletes both the encrypted vault and any remaining legacy storage, verifies their absence, clears in-memory state, and returns to setup. Reset is also offered from the storage-error screen.
 
 ## Project structure
 
 ```text
 PasswordVault/
 ├── App.js
+├── app.json
 ├── package.json
 ├── README.md
 └── src/
- ├── components/
- │ ├── AddPasswordForm.js
- │ ├── PasswordItem.js
- │ └── SearchBar.js
- ├── screens/
- │ └── VaultScreen.js
- ├── styles/
- │ └── styles.js
- └── utils/
- ├── passwordUtils.js
- ├── vaultCrypto.js
- └── vaultBackup.js
+    ├── components/
+    │   ├── AddPasswordForm.js
+    │   ├── PasswordItem.js
+    │   └── SearchBar.js
+    ├── screens/
+    │   └── VaultScreen.js
+    ├── styles/
+    │   └── styles.js
+    └── utils/
+        ├── passwordUtils.js
+        ├── vaultCrypto.js
+        └── vaultBackup.js
 ```
 
 ## Security and limitations
 
-- The master password is normalized using Unicode NFKC and encoded as UTF-8 before deriving a 256-bit key with native PBKDF2-HMAC-SHA-256. Vault setup defaults to 310,000 iterations and permits a configured count from 100,000 to 2,000,000. The chosen count is stored in the encrypted envelope and reused for unlock and subsequent saves. A random 16-byte salt is generated when the vault is created.
-- Vault contents are encrypted with native AES-256-GCM. Each encrypted write uses a fresh 12-byte nonce and a 128-bit authentication tag. A fixed, versioned additional-authenticated-data string binds the ciphertext to this application format. The envelope is version 2; version 1 encrypted vaults and backups are incompatible with this release.
-- The derived key is held in memory while the vault is unlocked. Temporary setup and backup-import key buffers are cleared when their operations finish, and lock/reset clear the active key and salt buffers. JavaScript buffer clearing is best-effort and cannot guarantee physical memory zeroization.
-- Legacy plaintext entries are migrated only after validating the records and verifying that the encrypted copy can be read back and decrypted. The app attempts to delete the legacy value and warns if its removal cannot be confirmed.
-- Locking clears the active key and salt buffers on a best-effort basis and clears visible entry state. JavaScript does not guarantee secure memory zeroization. The app has no master-password recovery; losing the master password means the encrypted vault cannot be unlocked.
-- Password generation uses random bytes from `expo-crypto`, with rejection sampling for unbiased character selection and a shuffle step. Generated passwords contain at least one character from each of the four character groups.
-- The current implementation serializes all entries into one SecureStore value. SecureStore has platform-specific value-size limits, so a large vault may exceed the supported size. For a larger vault, use an encrypted database design instead.
-- A failed write or read-back check cannot guarantee that the previous stored value is still present. Reopen the vault and verify its contents before retrying a save that reports an error.
-- Persistent storage is intended for native Android and iOS, not web. Device security and platform backup behavior still matter; this app has not undergone an independent security audit. Review the `react-native-quick-crypto` license, native build configuration, and cryptographic design before distribution.
-- The app has not been installed, launched, or tested in this environment. Runtime compatibility and cryptographic integration still require device testing.
+- The current encrypted envelope is version 3. It records the cipher, KDF, Argon2id parameters, salt, nonce, ciphertext, and authentication tag. Master-password text is normalized using Unicode NFKC before UTF-8 encoding.
+- Argon2id defaults to 65,536 KiB memory (64 MiB), 3 passes, and parallelism 1. The implementation accepts memory values from 19,456 to 262,144 KiB, pass counts from 2 to 10, and parallelism from 1 to 4, with additional parameter validation. The selected parameters are stored in the envelope and reused for unlock and saves. The setup UI currently uses the defaults rather than exposing KDF configuration controls.
+- AES-256-GCM additional authenticated data binds the encrypted record to the versioned format and its Argon2id parameters and salt. Each encryption operation uses a fresh nonce.
+- The derived key is held in memory while the vault is unlocked. Active key and salt buffers are cleared on lock/reset, and temporary key material is cleared in implemented cleanup paths. JavaScript buffer clearing is best-effort and cannot guarantee physical memory zeroization; exceptional paths should continue to be reviewed.
+- If the old plaintext SecureStore key is present without a current encrypted vault, the app displays a storage-error state and does not migrate the plaintext data. Use the previous app version to export an encrypted backup before upgrading, or explicitly reset the device data if you accept permanent deletion.
+- The current implementation serializes all entries into one SecureStore value. SecureStore has platform-specific value-size limits, so a large vault may exceed the supported size.
+- A save already in progress may complete after a manual or background lock and repopulate in-memory entries. Lock-generation checks or cancellation are needed before treating this as a complete data-clear guarantee.
+- Persistent storage is intended for native Android and iOS, not web. Device security and platform backup behavior still matter. The app has not undergone an independent security audit.
+- The app has not yet been installed, launched, or fully tested on a native device in this environment. Runtime compatibility, native Argon2id/AES-GCM integration, SecureStore behavior, and backup file-picker flows still require device testing.
+- `node-forge`, `expo-document-picker`, and `expo-sharing` remain listed in `package.json`, but the inspected current crypto and backup source does not use them.
+
+Review the cryptographic design, native build configuration, and dependency licensing before distribution.
